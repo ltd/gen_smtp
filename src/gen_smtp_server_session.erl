@@ -136,13 +136,18 @@
 -callback handle_EHLO(Hostname :: binary(), Extensions :: list(), State :: state()) ->
     {ok, list(), state()} | error_message().
 -callback handle_STARTTLS(state()) -> state().
+%% `{ok, State}' accepts the credentials (`235'). `{error, Message, State}'
+%% refuses them with `Message' as the reply (for example
+%% `"454 4.7.0 Try again later"'), keeping `State'; `Message' must be a single
+%% `4yz'/`5yz' reply line without CRLF, or `535' is sent instead. Any other
+%% return refuses them with `535' and keeps the previous state.
 -callback handle_AUTH(
     AuthType :: login | plain | 'cram-md5',
     Username :: binary(),
     Credential :: binary() | {binary(), binary()},
     State :: state()
 ) ->
-    {ok, state()} | any().
+    {ok, state()} | {error, iodata(), state()} | any().
 -callback handle_MAIL(From :: binary(), State :: state()) ->
     {ok, state()} | {error, string(), state()}.
 -callback handle_MAIL_extension(Extension :: binary(), State :: state()) ->
@@ -1122,6 +1127,23 @@ try_auth(
                         callbackstate = CallbackState,
                         envelope = Envelope#envelope{auth = {Username, Credential}}
                     }};
+                {error, Message, CallbackState} ->
+                    % An explicit refusal: send the callback's own reply when it
+                    % is a well-formed single-line failure reply, and keep the
+                    % callback state either way. The session stays
+                    % unauthenticated.
+                    case auth_failure_reply(Message) of
+                        {ok, Reply} ->
+                            send(State, [Reply, "\r\n"]);
+                        error ->
+                            ?LOG_WARNING(
+                                "handle_AUTH/4 returned a malformed error reply ~0p; sending 535",
+                                [Message],
+                                ?LOGGER_META
+                            ),
+                            send(State, "535 Authentication failed.\r\n")
+                    end,
+                    {ok, NewState#state{callbackstate = CallbackState}};
                 _Other ->
                     send(State, "535 Authentication failed.\r\n"),
                     {ok, NewState}
@@ -1133,6 +1155,39 @@ try_auth(
             ),
             send(State, "535 authentication failed (#5.7.1)\r\n"),
             {ok, NewState}
+    end.
+
+%% @doc Checks a `handle_AUTH/4' error reply: a single line holding a
+%% `4yz' or `5yz' reply code, optionally followed by a space and text, with
+%% no CR or LF and at most 510 bytes (RFC 5321 4.5.3.1.5, less the CRLF).
+%% Returns `{ok, Reply}' with the reply as a binary, or `error' when the
+%% message is not iodata or not such a reply.
+-spec auth_failure_reply(Message :: term()) -> {ok, binary()} | error.
+auth_failure_reply(Message) ->
+    try iolist_to_binary(Message) of
+        <<C1, C2, C3, Rest/binary>> = Reply when
+            (C1 =:= $4 orelse C1 =:= $5),
+            C2 >= $0,
+            C2 =< $9,
+            C3 >= $0,
+            C3 =< $9,
+            byte_size(Reply) =< 510
+        ->
+            case Rest of
+                <<>> -> no_line_breaks(Reply);
+                <<$\s, _/binary>> -> no_line_breaks(Reply);
+                _ -> error
+            end;
+        _ ->
+            error
+    catch
+        error:badarg -> error
+    end.
+
+no_line_breaks(Reply) ->
+    case binary:match(Reply, [<<"\r">>, <<"\n">>]) of
+        nomatch -> {ok, Reply};
+        _ -> error
     end.
 
 %get_digest_nonce() ->
