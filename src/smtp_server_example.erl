@@ -261,7 +261,9 @@ handle_other(Verb, _Args, State) ->
     Username :: binary(),
     Password :: binary() | {binary(), binary()},
     #state{}
-) -> {'ok', #state{}} | 'error'.
+) -> {'ok', #state{}} | {'error', string(), #state{}} | 'error'.
+%% A refusal may carry its own reply, e.g. a temporary one:
+%% `{error, "454 4.7.0 Try again later", State}'.
 handle_AUTH(Type, <<"username">>, <<"PaSSw0rd">>, State) when Type =:= login; Type =:= plain ->
     {ok, State};
 handle_AUTH('cram-md5', <<"username">>, {Digest, Seed}, State) ->
