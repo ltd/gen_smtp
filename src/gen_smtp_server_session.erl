@@ -189,8 +189,50 @@ start_link(Ref, _Sock, Transport, Options) ->
     start_link(Ref, Transport, Options).
 
 ranch_init({Ref, Transport, {Callback, Opts}}) ->
-    {ok, Socket} = ranch:handshake(Ref),
-    case init([Ref, Transport, Socket, Callback, Opts]) of
+    case proxied_peer(Ref, proplists:get_value(proxy_header_timeout, Opts)) of
+        {ok, Peer} ->
+            {ok, Socket} = ranch:handshake(Ref),
+            enter_session([Ref, Transport, Socket, Callback, Opts, Peer]);
+        refused ->
+            %% This process owns the socket, so exiting closes it.
+            ok
+    end.
+
+%% The client's address from the PROXY header `gen_smtp_server''s
+%% `proxy_protocol' option requires, or `socket' without that option. Anything
+%% but a TCP client's address from a trusted proxy is `refused'.
+proxied_peer(_Ref, undefined) ->
+    {ok, socket};
+proxied_peer(Ref, Timeout) ->
+    case ranch:recv_proxy_header(Ref, Timeout) of
+        {ok, #{
+            command := proxy,
+            transport_family := Family,
+            transport_protocol := stream,
+            src_address := Address
+        }} when Family =:= ipv4; Family =:= ipv6 ->
+            {ok, Address};
+        {ok, #{command := local}} ->
+            %% The proxy's own connection, normally a health check: it comes
+            %% every few seconds and is not an error.
+            refused_proxy(debug, local);
+        {ok, _} ->
+            refused_proxy(warning, no_client_address);
+        {error, timeout} ->
+            refused_proxy(warning, timeout);
+        {error, Reason} ->
+            %% The peer is gone, as when a health check resets the connection.
+            refused_proxy(debug, Reason);
+        {error, protocol_error, Reason} ->
+            refused_proxy(warning, Reason)
+    end.
+
+refused_proxy(Level, Reason) ->
+    ?LOG(Level, "SMTP connection closed: no usable PROXY header (~p)", [Reason], ?LOGGER_META),
+    refused.
+
+enter_session(Args) ->
+    case init(Args) of
         {ok, State, Timeout} ->
             gen_server:enter_loop(?MODULE, [], State, Timeout);
         {stop, Reason} ->
@@ -201,10 +243,11 @@ ranch_init({Ref, Transport, {Callback, Opts}}) ->
 
 %% @private
 -spec init(Args :: list()) -> {'ok', #state{}, ?TIMEOUT} | {'stop', any()} | 'ignore'.
-init([Ref, Transport, Socket, Module, Options]) ->
+init([Ref, Transport, Socket, Module, Options, Peer]) ->
     Protocol = proplists:get_value(protocol, Options, smtp),
     PeerName =
-        case Transport:peername(Socket) of
+        case Peer =:= socket andalso Transport:peername(Socket) of
+            false -> Peer;
             {ok, {IPaddr, _Port}} -> IPaddr;
             {error, _} -> error
         end,
