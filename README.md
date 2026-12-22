@@ -202,6 +202,7 @@ In general, following options can be specified `gen_smtp_server:options()`:
 * `{port, inet:port_number()}` - port to listen on, default `2525`
 * `{family, inet | inet6}` - IP address type (IPv4/IPv6), default `inet`
 * `{protocol, tcp | ssl}` - listen in tcp or ssl mode, default `tcp`
+* `{proxy_protocol, #{trusted_proxies := [{inet:ip_address(), PrefixLength}], timeout => Milliseconds}}` - off by default. Every connection must start with a [PROXY protocol](https://www.haproxy.org/download/3.3/doc/proxy-protocol.txt) header (version 1 or 2) from one of `trusted_proxies`, and its source address is what `init/4` gets as the peer. A connection whose header is missing, malformed, over-long, late (`timeout`, default 5000) or from another peer, or names no TCP client (`LOCAL`, `UNKNOWN`, unix sockets), is closed without a reply and without starting a session. Needs Ranch 2.4.0 or later: with an older one, which can't check `trusted_proxies`, or with an empty list, the server refuses to start. A proxy's `LOCAL` health check therefore sees the connection accepted, then closed.
 * `{ranch_opts, ranch:opts()}` - format depends on ranch version. Consult Ranch documentation.
 * `{sessionoptions, gen_smtp_server_session:options()}` - see below
 
